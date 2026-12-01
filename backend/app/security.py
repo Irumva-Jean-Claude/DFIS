@@ -22,8 +22,10 @@ def verify_pw(h, p):
 
 
 def validate_password(p):
-    if len(p) < 10 or not re.search(r"[A-Za-z]", p) or not re.search(r"\d", p):
-        raise HTTPException(422, "Password must be at least 10 characters and contain letters and digits.")
+    from . import policy
+    problems = policy.password_problems(p)
+    if problems:
+        raise HTTPException(422, "Password must contain: " + ", ".join(problems) + ".")
 
 
 MFA_ISSUER = config.ORG_NAME
@@ -82,8 +84,13 @@ PERMS = {
 }
 
 
+def _policy_current():
+    from . import policy
+    return policy.current()
+
+
 def make_token(user, db):
-    s = UserSession(user_id=user.id, expires_at=now() + timedelta(minutes=config.ACCESS_TOKEN_MINUTES))
+    s = UserSession(user_id=user.id, expires_at=now() + timedelta(minutes=_policy_current().token_minutes))
     db.add(s); db.commit()
     exp = s.expires_at
     return jwt.encode({"sub": user.id, "jti": s.id, "exp": exp.replace(tzinfo=__import__("datetime").timezone.utc)},

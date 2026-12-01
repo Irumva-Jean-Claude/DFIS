@@ -11,7 +11,7 @@ from .db import now, iso
 from .security import (PERMS, hash_pw, verify_pw, validate_password, make_token, current_user, current_session, require,
                        case_filter, get_case, audit, verify_audit_chain, verify_totp, new_totp_secret, totp_uri,
                        make_mfa_pending, mfa_pending_user, consume_mfa_pending, generate_recovery_codes)
-from . import email_utils
+from . import email_utils, policy
 
 auth_r     = APIRouter(prefix="/auth",      tags=["auth"])
 users_r    = APIRouter(prefix="/users",     tags=["users"])
@@ -59,8 +59,9 @@ def login(body: Login, request: Request, db=Depends(get_db)):
     if not u or not u.is_active or not verify_pw(u.password_hash, body.password):
         if u:
             u.failed_attempts += 1
-            if u.failed_attempts >= config.LOCK_THRESHOLD:
-                u.locked_until, u.failed_attempts = now() + timedelta(minutes=config.LOCK_MINUTES), 0
+            pol = policy.current()
+            if u.failed_attempts >= pol.lock_threshold:
+                u.locked_until, u.failed_attempts = now() + timedelta(minutes=pol.lock_minutes), 0
             db.commit()
         audit(db, None, "login_failed", "user", u.id if u else None, "failure", attempted_username=uname, ip=ip)
         raise HTTPException(401, "Invalid credentials")
@@ -262,10 +263,11 @@ def create_user(b: UserCreate, admin=Depends(require("users:manage")), db=Depend
     validate_password(b.password)
     if db.scalar(select(User).where(User.username == b.username.lower())):
         raise HTTPException(409, "Username already exists")
-    status = "pending" if config.REQUIRE_USER_APPROVAL else "active"
+    approval = policy.current().require_user_approval
+    status = "pending" if approval else "active"
     u = User(username=b.username.lower(), full_name=b.full_name, email=b.email, role=b.role,
              password_hash=hash_pw(b.password), must_change_password=True,
-             is_active=not config.REQUIRE_USER_APPROVAL)
+             is_active=not approval)
     db.add(u); db.commit()
     audit(db, admin, "user_created", "user", u.id, role=b.role, status=status)
     return user_out(u)
@@ -438,7 +440,7 @@ def history(cid: str, u=Depends(require("case:read")), db=Depends(get_db)):
 
 # ---------------- dashboard ----------------
 @dash_r.get("")
-def dashboard(u=Depends(current_user), db=Depends(get_db)):
+def dashboard(range_: str = Query("14", alias="range", pattern="^(7|14|30|month)$"), u=Depends(current_user), db=Depends(get_db)):
     cf = case_filter(u)
     ids = select(Case.id).where(cf)
     by_status = dict(db.execute(select(Case.status, func.count()).where(cf).group_by(Case.status)).all())
@@ -456,11 +458,24 @@ def dashboard(u=Depends(current_user), db=Depends(get_db)):
     if "audit:read" not in PERMS[u.role]:
         astmt = astmt.where(AuditEvent.actor_id == u.id)
     recent = db.scalars(astmt.limit(8)).all()
-    since = now() - timedelta(days=13)
+    today = now().date()
+    if range_ == "month":
+        first = today.replace(day=1)
+        nxt = (first + timedelta(days=32)).replace(day=1)
+        start, n = first, (nxt - first).days  # whole calendar month: 28, 29, 30 or 31 days
+    else:
+        n = int(range_)
+        start = today - timedelta(days=n - 1)
     day = {}
-    for a in db.scalars(astmt.where(AuditEvent.ts >= since).limit(5000)):
-        day[a.ts.date().isoformat()] = day.get(a.ts.date().isoformat(), 0) + 1
-    activity = [{"label": (since + timedelta(days=i)).date().isoformat()[5:], "value": day.get((since + timedelta(days=i)).date().isoformat(), 0)} for i in range(14)]
+    for a in db.scalars(astmt.where(AuditEvent.ts >= start.isoformat()).limit(50000)):
+        k = a.ts.date().isoformat()
+        day[k] = day.get(k, 0) + 1
+    activity = []
+    for i in range(n):
+        d = start + timedelta(days=i)
+        # days still in the future have no data yet (value None -> no dot drawn)
+        activity.append({"label": d.isoformat()[5:], "date": d.isoformat(),
+                         "value": None if d > today else day.get(d.isoformat(), 0)})
     # Overdue cases: open/active for more than 30 days
     overdue_cutoff = now() - timedelta(days=30)
     overdue = db.scalar(select(func.count(Case.id)).where(cf, Case.status.in_(["open", "active"]), Case.created_at < overdue_cutoff)) or 0
@@ -517,11 +532,51 @@ def get_settings(u=Depends(require("settings:manage")), db=Depends(get_db)):
         "session_idle_minutes": config.SESSION_IDLE_MINUTES,
         "database": config.DATABASE_URL.split(":")[0],
         "require_user_approval": config.REQUIRE_USER_APPROVAL,
-        "email_configured": bool(config.SMTP_HOST),
+        "email_configured": email_utils.enabled(),
         "smtp_host": config.SMTP_HOST, "smtp_port": config.SMTP_PORT,
         "smtp_from": config.SMTP_FROM,
         "log_rules": {**DEFAULT_RULES, **(r.value if r else {})},
+        "policy": policy.current().model_dump(),
     }
+
+
+class TestMail(BaseModel):
+    to: str = Field(max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@settings_r.post("/email/test")
+def email_test(b: TestMail, u=Depends(require("settings:manage")), db=Depends(get_db)):
+    ok, err = email_utils.send_now(b.to, "Test email", f"This is a test message from {policy.current().org_name}.\n"
+                                   "If you can read it, email notifications are working.", event="test")
+    audit(db, u, "email_test", "settings", "email", "success" if ok else "failure", to=b.to)
+    return {"ok": ok, "error": err}
+
+
+@settings_r.get("/email/log")
+def email_log(u=Depends(require("settings:manage")), db=Depends(get_db)):
+    rows = db.scalars(select(EmailLog).order_by(EmailLog.created_at.desc()).limit(20))
+    return [{"at": iso(r.created_at), "to": r.recipient, "subject": r.subject, "event": r.event,
+             "status": r.status, "error": r.error} for r in rows]
+
+
+@settings_r.get("/public")
+def public_settings():
+    """Non-sensitive values the login screen and session timer need (no login required)."""
+    p = policy.current()
+    return {"org_name": p.org_name, "login_banner": p.login_banner, "session_idle_minutes": p.session_idle_minutes}
+
+
+@settings_r.put("/policy")
+def put_policy(b: policy.Policy, u=Depends(require("settings:manage")), db=Depends(get_db)):
+    old = policy.current().model_dump()
+    new = b.model_dump()
+    row = db.get(SystemConfig, policy.KEY) or SystemConfig(key=policy.KEY, value={})
+    row.value = new
+    db.merge(row); db.commit()
+    policy.invalidate()
+    changed = {k: {"from": old[k], "to": v} for k, v in new.items() if old.get(k) != v}
+    audit(db, u, "settings_changed", "settings", "policy", changed=changed)
+    return new
 
 
 class Rules(BaseModel):
