@@ -269,6 +269,17 @@ class SystemConfig(Base):
     value = mapped_column(JSON)
 
 
+class EmailLog(Base):
+    __tablename__ = "email_log"
+    id: Mapped[PkStr]
+    created_at = mapped_column(DateTime, default=now, index=True)
+    recipient = mapped_column(String(200))
+    subject = mapped_column(String(300))
+    event = mapped_column(String(40))
+    status = mapped_column(String(10))  # sent | failed
+    error = mapped_column(String(300), nullable=True)
+
+
 APPEND_ONLY_TABLES = {"audit_events", "custody_events", "integrity_checks"}
 _APPEND_ONLY_CLASSES = (AuditEvent, CustodyEvent, IntegrityCheck)
 

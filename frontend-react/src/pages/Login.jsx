@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import PasswordInput from '../components/PasswordInput'
 import { api, setToken } from '../api'
 import { useAuth } from '../context/AuthContext'
@@ -144,6 +144,8 @@ function MfaForm({ mfaToken, onLogin }) {
 export default function Login() {
   const { login } = useAuth()
   const [mfaToken, setMfaToken] = useState(null)
+  const [pub, setPub] = useState(null)
+  useEffect(() => { api('/settings/public').then(setPub).catch(() => {}) }, [])
 
   const handleResult = r => {
     if (r.mfa_required) { setMfaToken(r.mfa_token); return }
@@ -189,7 +191,7 @@ export default function Login() {
               : <LoginForm onLogin={handleResult} />
             }
           </div>
-          <p className="nlogin-official">OFFICIAL USE ONLY — Authorized personnel only</p>
+          <p className="nlogin-official">{pub?.login_banner ?? 'OFFICIAL USE ONLY — Authorized personnel only'}</p>
         </div>
       </div>
     </div>

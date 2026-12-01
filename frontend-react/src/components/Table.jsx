@@ -1,5 +1,9 @@
-export default function Table({ cols, rows, empty = 'No records yet.' }) {
-  if (!rows.length) return <div className="empty">{empty}</div>
+import EmptyState from './EmptyState'
+import { SkeletonRows } from './Skeleton'
+
+export default function Table({ cols, rows, empty = 'No records yet.', loading = false }) {
+  if (loading) return <SkeletonRows cols={cols.length} />
+  if (!rows.length) return <EmptyState title={empty} />
   return (
     <div className="tablewrap">
       <table>

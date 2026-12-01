@@ -22,6 +22,8 @@ function SvgIcon({ name, size = 18 }) {
     help: <><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3M12 17h.01"/></>,
     bell: <><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></>,
     logout: <><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></>,
+    sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></>,
+    moon: <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>,
     menu: <><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></>,
     lock: <><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></>,
     key: <><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.778 7.778 5.5 5.5 0 017.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></>,
@@ -54,8 +56,21 @@ const NAV = [
   ['help',      'Help & Guide',         'help'],
 ]
 
-const IDLE_MS = 30 * 60 * 1000
-const WARN_MS = 29 * 60 * 1000
+function useTheme() {
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('dfis-theme')
+    if (saved) return saved
+    return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+  })
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    localStorage.setItem('dfis-theme', theme)
+  }, [theme])
+  // the login screen is always dark: only apply the theme while the app shell is mounted
+  useEffect(() => () => document.documentElement.removeAttribute('data-theme'), [])
+  return [theme, () => setTheme(x => x === 'light' ? 'dark' : 'light')]
+}
+
 
 function PwModal({ onClose, force }) {
   const toast = useToast()
@@ -86,14 +101,16 @@ function MfaModal({ onClose, refreshMe }) {
   const [qr, setQr] = useState(null)
 
   const load = async () => {
-    const s = await api('/auth/mfa/status')
-    setStatus(s.mfa_enabled)
-    if (!s.mfa_enabled) {
-      const setup = await api('/auth/mfa/setup', { method: 'POST' })
-      setQr(setup)
-    }
+    try {
+      const s = await api('/auth/mfa/status')
+      setStatus(s.mfa_enabled)
+      if (!s.mfa_enabled) {
+        const setup = await api('/auth/mfa/setup', { method: 'POST' })
+        setQr(setup)
+      }
+    } catch (err) { toast(err.message, true); onClose() }
   }
-  useState(() => { load() }, [])
+  useEffect(() => { load() }, [])
 
   const enable = async e => {
     e.preventDefault()
@@ -195,6 +212,11 @@ export default function Layout({ children }) {
   }, [])
 
   // Notifications
+  const [theme, toggleTheme] = useTheme()
+  const [idleMin, setIdleMin] = useState(30)
+  useEffect(() => { api('/settings/public').then(p => setIdleMin(p.session_idle_minutes || 30)).catch(() => {}) }, [])
+  const IDLE_MS = idleMin * 60 * 1000
+  const WARN_MS = IDLE_MS - 60 * 1000
   const [notifData, setNotifData] = useState(null)
   const [notifOpen, setNotifOpen] = useState(false)
   const notifRef = useRef(null)
@@ -280,7 +302,7 @@ export default function Layout({ children }) {
       clearInterval(warningTimer.current)
       clearInterval(countdownTimer.current)
     }
-  }, [])
+  }, [idleMin])
 
   const toggleSidebar = () => {
     if (window.innerWidth < 800) {
@@ -414,6 +436,12 @@ export default function Layout({ children }) {
           </div>
 
           <div className="tb-sep" />
+
+          <button className="btn ghost topbar-icon-btn" onClick={toggleTheme}
+            title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+            aria-label="Toggle light/dark theme">
+            <SvgIcon name={theme === 'light' ? 'moon' : 'sun'} size={17} />
+          </button>
 
           <div className="notif-wrap" ref={notifRef}>
             <button

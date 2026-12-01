@@ -3,6 +3,7 @@ import { api, fmt } from '../api'
 import { useAuth } from '../context/AuthContext'
 import Badge from '../components/Badge'
 import Table from '../components/Table'
+import { SkeletonPage } from '../components/Skeleton'
 
 const TYPE_COLORS = {
   document: '#3b82f6', image: '#10b981', disk_image: '#f59e0b',
@@ -47,20 +48,26 @@ function DonutChart({ data }) {
 }
 
 function ActivityChart({ data }) {
+  const [hover, setHover] = useState(null)
   if (!data?.length) return <p className="muted" style={{ padding: '20px 0' }}>No activity data.</p>
-  const W = 480, H = 150
-  const PAD = { t: 16, r: 16, b: 36, l: 32 }
+  const W = 560, H = 190
+  const PAD = { t: 16, r: 16, b: 44, l: 36 }
   const iW = W - PAD.l - PAD.r
   const iH = H - PAD.t - PAD.b
-  const max = Math.max(...data.map(d => d.value), 1)
+  const vals = data.map(d => d.value ?? 0)
+  const max = Math.max(...vals, 1)
   const xs = data.map((_, i) => PAD.l + (i / Math.max(data.length - 1, 1)) * iW)
-  const ys = data.map(d => PAD.t + iH - (d.value / max) * iH)
-  const linePath = xs.map((x, i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${ys[i].toFixed(1)}`).join(' ')
-  const areaPath = linePath + ` L${xs[xs.length - 1].toFixed(1)},${PAD.t + iH} L${PAD.l},${PAD.t + iH} Z`
-  const step = Math.ceil(data.length / 7)
-  const yTicks = [0, Math.round(max / 2), max]
+  const ys = data.map(d => PAD.t + iH - ((d.value ?? 0) / max) * iH)
+  const known = data.map((d, i) => i).filter(i => data[i].value != null)
+  const linePath = known.map((i, k) => `${k === 0 ? 'M' : 'L'}${xs[i].toFixed(1)},${ys[i].toFixed(1)}`).join(' ')
+  const last = known[known.length - 1]
+  const areaPath = linePath + ` L${xs[last].toFixed(1)},${PAD.t + iH} L${xs[known[0]].toFixed(1)},${PAD.t + iH} Z`
+  const yTicks = [...new Set([0, Math.round(max / 2), max])]
+  const dense = data.length > 16
+  const fs = dense ? 8 : 10
+  const h = hover != null ? data[hover] : null
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto' }}>
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto' }} onMouseLeave={() => setHover(null)}>
       <defs>
         <linearGradient id="actGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.28" />
@@ -70,18 +77,35 @@ function ActivityChart({ data }) {
       {yTicks.map(v => (
         <g key={v}>
           <line x1={PAD.l} y1={PAD.t + iH - (v / max) * iH} x2={W - PAD.r} y2={PAD.t + iH - (v / max) * iH}
-            stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
-          <text x={PAD.l - 5} y={PAD.t + iH - (v / max) * iH + 4} textAnchor="end" fill="#6b7280" fontSize="10">{v}</text>
+            stroke="var(--line)" strokeWidth="1" />
+          <text x={PAD.l - 5} y={PAD.t + iH - (v / max) * iH + 4} textAnchor="end" fill="var(--muted)" fontSize="10">{v}</text>
         </g>
       ))}
       <path d={areaPath} fill="url(#actGrad)" />
       <path d={linePath} fill="none" stroke="#22d3ee" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
-      {xs.map((x, i) => (
-        <circle key={i} cx={x} cy={ys[i]} r="4" fill="#22d3ee" stroke="#07090f" strokeWidth="2" />
+      {data.map((d, i) => d.value != null && (
+        <circle key={i} cx={xs[i]} cy={ys[i]} r={hover === i ? 6 : (dense ? 3 : 4)} fill="#22d3ee" stroke="var(--panel)" strokeWidth="2" />
       ))}
-      {data.map((d, i) => i % step === 0 && (
-        <text key={i} x={xs[i]} y={H - 8} textAnchor="middle" fill="#6b7280" fontSize="10">{d.label}</text>
+      {data.map((d, i) => (
+        <text key={i} x={xs[i]} y={H - 10} textAnchor={dense ? 'end' : 'middle'} fill={d.value == null ? 'var(--line2)' : 'var(--muted)'} fontSize={fs}
+          transform={dense ? `rotate(-55 ${xs[i]} ${H - 10})` : undefined}>{d.label}</text>
       ))}
+      {data.map((d, i) => (
+        <rect key={i} x={xs[i] - iW / data.length / 2} y={PAD.t} width={iW / data.length} height={iH}
+          fill="transparent" onMouseEnter={() => setHover(i)} style={{ cursor: 'crosshair' }} />
+      ))}
+      {h && h.value != null && (() => {
+        const tx = Math.min(Math.max(xs[hover], PAD.l + 60), W - PAD.r - 60)
+        const ty = Math.max(ys[hover] - 38, 2)
+        return (
+          <g pointerEvents="none">
+            <line x1={xs[hover]} y1={PAD.t} x2={xs[hover]} y2={PAD.t + iH} stroke="#22d3ee" strokeOpacity=".4" strokeDasharray="3 3" />
+            <rect x={tx - 58} y={ty} width="116" height="32" rx="6" fill="var(--panel3)" stroke="var(--line2)" />
+            <text x={tx} y={ty + 13} textAnchor="middle" fill="var(--muted2)" fontSize="10">{h.date}</text>
+            <text x={tx} y={ty + 26} textAnchor="middle" fill="var(--text)" fontSize="11" fontWeight="700">{h.value} actions</text>
+          </g>
+        )
+      })()}
     </svg>
   )
 }
@@ -184,14 +208,20 @@ export default function Dashboard() {
   const { can } = useAuth()
   const [d, setD] = useState(null)
   const [recentCases, setRecentCases] = useState([])
+  const [range, setRange] = useState('14')
   const now = useClock()
 
   useEffect(() => {
-    api('/dashboard').then(setD)
+    api('/dashboard?range=14').then(setD)
     api('/cases?size=5').then(r => setRecentCases(r.items || [])).catch(() => {})
   }, [])
 
-  if (!d) return <div className="empty">Loading…</div>
+  const changeRange = r => {
+    setRange(r)
+    api(`/dashboard?range=${r}`).then(x => setD(prev => ({ ...prev, activity: x.activity })))
+  }
+
+  if (!d) return <SkeletonPage />
 
   const statValues = {
     total: d.cases.total,
@@ -260,9 +290,16 @@ export default function Dashboard() {
           <div className="section-header">
             <h2 className="section-title">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--cyan)" strokeWidth="2" strokeLinecap="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--cyan)"/></svg>
-              Investigation Activity (Last 14 Days)
+              Investigation Activity
             </h2>
+            <select value={range} onChange={e => changeRange(e.target.value)} style={{ width: 'auto', minWidth: 0, padding: '4px 8px', fontSize: 12 }}>
+              <option value="7">Last 7 days</option>
+              <option value="14">Last 14 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="month">This month</option>
+            </select>
           </div>
+          <p className="muted" style={{ fontSize: 12, margin: '-6px 0 8px' }}>Number of logged system actions per day. Hover a point for details.</p>
           <ActivityChart data={d.activity} />
         </div>
       </div>

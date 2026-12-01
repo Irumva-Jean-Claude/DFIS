@@ -96,7 +96,11 @@ def build_pdf(path, db, case, b, author, ref, version, rid):
         t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dfe6ee")), ("GRID", (0, 0), (-1, -1), .4, colors.grey), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         st.extend([t, Spacer(1, 8)])
 
-    para(config.ORG_NAME, H2); para("Digital Forensic Investigation Report", H1)
+    from . import policy as _pol
+    _p = _pol.current()
+    para(_p.org_name, H2)
+    if _p.org_contact: para(_p.org_contact, S)
+    para("Digital Forensic Investigation Report", H1)
     table([["Report ID", rid], ["Reference / Version", f"{ref} / v{version}"], ["Case", f"{case.ref} - {case.title}"],
            ["Created (UTC)", iso(now())], ["Author", author.full_name], ["Investigators", ", ".join(inv)]], [110, 380])
     para("1. Case summary", H2); para(case.description or "(no description)")
@@ -138,6 +142,7 @@ def build_pdf(path, db, case, b, author, ref, version, rid):
 
     def footer(cv, doc):
         cv.setFont("Helvetica", 7); cv.drawString(40, 25, f"{rid}  |  {ref} v{version}  |  page {doc.page}")
+        if _p.report_footer: cv.drawString(40, 15, _p.report_footer[:150])
     SimpleDocTemplate(str(path), pagesize=A4, leftMargin=40, rightMargin=40, topMargin=40, bottomMargin=45).build(st, onFirstPage=footer, onLaterPages=footer)
 
 
